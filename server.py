@@ -511,6 +511,9 @@ def start_server():
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):      # 영어 윈도우 콘솔에서도 한글 출력 때문에 죽지 않게
+        if stream and hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     if not CONFIG["folder"] or not os.path.isdir(CONFIG["folder"]):
         if "--no-browser" not in sys.argv:
             print("악보 폴더를 골라 주세요...")

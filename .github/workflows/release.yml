@@ -17,7 +17,7 @@ jobs:
         include:
           - os: windows-latest
             asset: akbohm-windows.exe
-          - os: macos-14
+          - os: macos-latest
             asset: akbohm-mac-apple-silicon.zip
           - os: macos-15-intel
             asset: akbohm-mac-intel.zip
@@ -63,6 +63,8 @@ jobs:
     if: always() && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: out
@@ -75,5 +77,5 @@ jobs:
         run: |
           ls -la out
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
-            || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "악보함 ${TAG#v}" --notes "자세한 내용은 곧 채웁니다."
+            || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "악보함 ${TAG#v}" --notes-file .github/release-notes.md
           gh release upload "$TAG" out/* -R "$GITHUB_REPOSITORY" --clobber

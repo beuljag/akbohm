@@ -56,6 +56,7 @@ def main():
                              "--port", str(PORT), "--data", data])
     try:
         for _ in range(50):
+            assert proc.poll() is None, "서버가 시작하다 멈췄어요"
             try:
                 info = json.loads(get("/api/info")[1])
                 if info["count"]:
