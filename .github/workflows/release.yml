@@ -1,0 +1,79 @@
+name: 빌드와 릴리스
+
+# v 로 시작하는 태그(예: v1.1.0)를 올리면 윈도우·맥 버전을 만들어 릴리스에 붙인다.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: akbohm-windows.exe
+          - os: macos-14
+            asset: akbohm-mac-apple-silicon.zip
+          - os: macos-15-intel
+            asset: akbohm-mac-intel.zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 패키지 설치
+        run: python -m pip install pyinstaller pystray pillow pypdf
+
+      - name: 서버 확인
+        run: python build_src/smoke_test.py
+
+      - name: 윈도우 exe 만들기
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python -m PyInstaller --noconfirm --onefile --windowed --name akbohm --icon icon.ico \
+            --add-data "index.html;." --add-data "tokens.css;." --add-data "icon.png;." \
+            --hidden-import pystray._win32 app.py
+          mv dist/akbohm.exe "${{ matrix.asset }}"
+
+      - name: 맥 앱 만들기
+        if: runner.os == 'macOS'
+        run: |
+          python -m PyInstaller --noconfirm --windowed --name "악보함" --icon icon.png \
+            --osx-bundle-identifier io.github.beuljag.akbohm \
+            --add-data "index.html:." --add-data "tokens.css:." --add-data "icon.png:." \
+            --hidden-import pystray._darwin app.py
+          ditto -c -k --sequesterRsrc --keepParent "dist/악보함.app" "${{ matrix.asset }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+
+  release:
+    needs: build
+    if: always() && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+
+      - name: 릴리스에 올리기
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -la out
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "악보함 ${TAG#v}" --notes "자세한 내용은 곧 채웁니다."
+          gh release upload "$TAG" out/* -R "$GITHUB_REPOSITORY" --clobber

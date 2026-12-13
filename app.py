@@ -21,6 +21,10 @@ WINDOW_PROFILE = os.path.join(server.DATA_DIR, "window")   # 앱 창 전용 브�
 def find_browser():
     """앱 창 모드(--app)를 지원하는 Edge 나 Chrome 을 찾는다."""
     cands = []
+    if server.IS_MAC:
+        for app in ("Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium"):
+            for root in ("/Applications", os.path.expanduser("~/Applications")):
+                cands.append(f"{root}/{app}.app/Contents/MacOS/{app}")
     for base in (os.environ.get("PROGRAMFILES(X86)"), os.environ.get("PROGRAMFILES"),
                  os.environ.get("LOCALAPPDATA")):
         if base:
@@ -37,7 +41,8 @@ def open_window():
         return
     subprocess.Popen([exe, f"--app={URL}", f"--user-data-dir={WINDOW_PROFILE}",
                       "--window-size=1280,820", "--no-first-run", "--no-default-browser-check"],
-                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def already_running():
@@ -50,10 +55,20 @@ def already_running():
 
 def message(text):
     try:
-        import ctypes
-        ctypes.windll.user32.MessageBoxW(0, text, "악보함", 0x40)
+        if server.IS_MAC:
+            subprocess.run(["osascript", "-e", f'display dialog "{text}" with title "악보함" buttons {{"확인"}}'])
+        else:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(0, text, "악보함", 0x40)
     except Exception:
         print(text)
+
+
+def open_path(path):
+    if server.IS_MAC:
+        subprocess.Popen(["open", path])
+    else:
+        os.startfile(path)
 
 
 def run_tray():
@@ -66,7 +81,7 @@ def run_tray():
         open_window()
 
     def on_folder(icon, item):
-        os.startfile(server.CONFIG["folder"]) if server.CONFIG.get("folder") else open_window()
+        open_path(server.CONFIG["folder"]) if server.CONFIG.get("folder") else open_window()
 
     def on_quit(icon, item):
         icon.stop()

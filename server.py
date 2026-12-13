@@ -8,9 +8,11 @@ import mimetypes
 import os
 import re
 import socket
+import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 import uuid
@@ -29,10 +31,13 @@ def _arg(name, default):
 
 FROZEN = getattr(sys, "frozen", False)              # exe 로 묶여 실행 중인가
 APP_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))   # 화면 파일 위치
-if FROZEN:                                          # exe: 설정은 %APPDATA%\악보함 에 둔다
-    _default_data = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "악보함")
-else:
+IS_MAC = sys.platform == "darwin"
+if not FROZEN:
     _default_data = APP_DIR
+elif IS_MAC:                                        # 맥 앱: ~/Library/Application Support/악보함
+    _default_data = os.path.expanduser("~/Library/Application Support/악보함")
+else:                                               # 윈도우 exe: %APPDATA%\악보함
+    _default_data = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "악보함")
 DATA_DIR = _arg("--data", _default_data)            # 설정을 둘 곳 (시험용으로 바꿀 수 있음)
 os.makedirs(DATA_DIR, exist_ok=True)
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
@@ -64,7 +69,7 @@ def save_json(path, obj):
 
 CONFIG = load_json(CONFIG_PATH, {})
 CONFIG.setdefault("id", uuid.uuid4().hex)
-CONFIG.setdefault("name", socket.gethostname())
+CONFIG.setdefault("name", socket.gethostname().removesuffix(".local"))
 CONFIG.setdefault("folder", "")
 CONFIG.setdefault("manual_peers", [])
 META = load_json(META_PATH, {})        # rel path -> {"composer": str, "tags": [str]}
@@ -76,8 +81,24 @@ def save_config():
     save_json(CONFIG_PATH, CONFIG)
 
 
+def nfc(s):
+    """맥은 한글 파일 이름을 자모를 풀어(NFD) 저장한다. 윈도우와 맞추려고 늘 NFC 로 다룬다."""
+    return unicodedata.normalize("NFC", s)
+
+
 def pick_folder():
     """폴더 선택 창을 띄운다. 고른 경로 또는 '' 를 돌려준다."""
+    if IS_MAC:     # 맥에서 tkinter 는 메인 스레드에서만 돌아서 osascript 를 쓴다
+        start = CONFIG.get("folder") or os.path.expanduser("~")
+        script = ('tell me to activate\n'
+                  f'POSIX path of (choose folder with prompt "악보 PDF 가 있는 폴더를 고르세요" '
+                  f'default location POSIX file "{start.replace(chr(34), "")}")')
+        try:
+            out = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=600)
+        except Exception:
+            return ""
+        path = out.stdout.strip()
+        return os.path.normpath(path) if out.returncode == 0 and path else ""
     with TK_LOCK:
         import tkinter
         from tkinter import filedialog
@@ -156,6 +177,7 @@ class Index:
     def __init__(self):
         self.lock = threading.Lock()
         self.files = []
+        self.real = {}                           # NFC 경로 -> 디스크의 실제 경로
         self.cache = load_json(CACHE_PATH, {})   # rel -> {mtime,size,pages,...}
         self.scanned_at = 0
         self.scanning = False
@@ -167,7 +189,7 @@ class Index:
                 self.files = []
             return
         self.scanning = True
-        files, cache, changed = [], {}, False
+        files, cache, real, changed = [], {}, {}, False
         for dirpath, dirnames, filenames in os.walk(folder):
             dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith("."))
             for fn in filenames:
@@ -179,7 +201,10 @@ class Index:
                     st = os.stat(full)
                 except OSError:
                     continue
-                rel = os.path.relpath(full, folder).replace("\\", "/")
+                disk_rel = os.path.relpath(full, folder).replace("\\", "/")
+                rel = nfc(disk_rel)
+                real[rel] = disk_rel
+                fn = nfc(fn)
                 c = self.cache.get(rel)
                 if not c or c.get("mtime") != int(st.st_mtime) or c.get("size") != st.st_size:
                     c = read_pdf(full)
@@ -196,7 +221,7 @@ class Index:
         if changed or len(cache) != len(self.cache):
             save_json(CACHE_PATH, cache)
         with self.lock:
-            self.files, self.cache = files, cache
+            self.files, self.cache, self.real = files, cache, real
             self.scanned_at = int(time.time())
         self.scanning = False
 
@@ -360,7 +385,7 @@ class Handler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(p.query)
         data = self.read_body()
         if p.path == "/api/meta":          # 작곡가·태그 고치기: 같은 랜의 누구나
-            rel = str(data.get("path", ""))
+            rel = nfc(str(data.get("path", "")))
             if not any(f["path"] == rel for f in INDEX.files):
                 return self.send_json({"error": "없는 악보"}, 404)
             with META_LOCK:
@@ -410,6 +435,7 @@ class Handler(BaseHTTPRequestHandler):
         root = CONFIG["folder"]
         if not root:
             return self.send_error(404)
+        rel = INDEX.real.get(nfc(rel), rel)
         base = os.path.realpath(root)
         full = os.path.realpath(os.path.join(root, rel))
         ext = full.rsplit(".", 1)[-1].lower()

@@ -310,7 +310,7 @@ const expand = { composer: false, tag: false };
 const CHO = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
 const chosung = s => [...s].map(ch => { const c = ch.charCodeAt(0) - 0xAC00; return c >= 0 && c < 11172 ? CHO[Math.floor(c / 588)] : ch; }).join("");
 const isCho = s => /^[ㄱ-ㅎ]+$/.test(s);
-const norm = s => String(s || "").toLowerCase().replace(/\s+/g, "");
+const norm = s => String(s || "").normalize("NFC").toLowerCase().replace(/\s+/g, "");
 
 function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2000); }
 async function getJSON(url, opt) { const r = await fetch(url, opt); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status); return r.json(); }
@@ -594,7 +594,7 @@ async function saveMeta() {
   } catch (e) { toast("저장하지 못했어요. 상대 컴퓨터가 꺼져 있을 수 있어요."); }
 }
 
-function setQuery(v) { $("q").value = st.q = v; $("qClear").hidden = !v; selIdx = -1; render(); }
+function setQuery(v) { $("q").value = v; st.q = v.normalize("NFC"); $("qClear").hidden = !v; selIdx = -1; render(); }
 
 // ---------- 설정
 async function openSettings() {
