@@ -1,0 +1,13 @@
+# 실행 중에 생기는 개인 설정·자료
+config.json
+meta.json
+cache.json
+*.tmp
+window/
+
+# 빌드 결과 (exe 는 릴리스에 올림)
+*.exe
+*.spec
+build_src/dist/
+build_src/work/
+__pycache__/
