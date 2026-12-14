@@ -3,7 +3,6 @@
 - 맥처럼 자모가 풀린(NFD) 한글 파일 이름도 윈도우와 같은 이름(NFC)으로 보이는지
 - 그 이름으로 파일을 받을 수 있는지
 - 폴더 밖이나 PDF 가 아닌 파일은 막히는지
-- 작곡가·태그 저장이 되는지
 """
 import json
 import os
@@ -69,7 +68,6 @@ def main():
         f = files[0]
         assert f["title"] == "고요한 밤", repr(f["title"])
         assert f["path"] == "찬양/고요한 밤.pdf", repr(f["path"])
-        assert f["pages"] == 1, f
 
         quoted = "/file/" + urllib.parse.quote(f["path"])
         code, body = get(quoted)
@@ -77,13 +75,6 @@ def main():
         assert status("/file/memo.txt") == 404
         assert status("/file/" + urllib.parse.quote("../data/config.json")) == 404
 
-        req = urllib.request.Request(BASE + "/api/meta", method="POST",
-                                     data=json.dumps({"path": f["path"], "composer": "Gruber",
-                                                      "tags": ["성탄"]}).encode(),
-                                     headers={"Content-Type": "application/json"})
-        urllib.request.urlopen(req, timeout=5).read()
-        f = json.loads(get("/api/files")[1])["files"][0]
-        assert f["composer"] == "Gruber" and f["tags"] == ["성탄"], f
         assert get("/")[0] == 200 and get("/tokens.css")[0] == 200 and get("/icon.png")[0] == 200
         print("smoke test ok on", sys.platform)
     finally:

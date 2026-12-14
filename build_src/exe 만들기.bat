@@ -2,7 +2,7 @@
 chcp 65001 >nul
 rem 화면(index.html 등)이나 코드를 고친 뒤 이 파일을 두 번 누르면 악보함.exe 를 다시 만든다.
 cd /d "%~dp0.."
-python -m pip install --quiet --disable-pip-version-check pyinstaller pystray pillow pypdf
+python -m pip install --quiet --disable-pip-version-check pyinstaller pystray pillow
 python build_src\make_icon.py
 python -m PyInstaller --noconfirm --clean --onefile --windowed --name 악보함 --icon "%cd%\icon.ico" ^
   --add-data "%cd%\index.html;." --add-data "%cd%\tokens.css;." --add-data "%cd%\icon.png;." ^

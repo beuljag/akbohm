@@ -8,6 +8,5 @@ if errorlevel 1 (
   pause
   exit /b
 )
-python -c "import pypdf" 2>nul || python -m pip install --quiet --disable-pip-version-check pypdf
 python server.py
 pause

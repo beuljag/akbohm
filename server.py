@@ -1,4 +1,4 @@
-"""랜 악보 찾기 - 지정한 폴더의 PDF 악보를 분류·검색하고 같은 랜의 사람들과 공유한다.
+"""악보함 - 지정한 폴더의 PDF 악보를 곡명으로 찾고 같은 랜의 사람들과 공유한다.
 
 실행: python server.py   (처음 한 번 폴더를 고르면 config.json 에 기억됨)
 내 화면: http://localhost:8765
@@ -18,13 +18,6 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-try:                       # 있으면 PDF 안의 글자(곡명·작곡가)까지 검색에 씀
-    import pypdf
-    import logging
-    logging.getLogger("pypdf").setLevel(logging.ERROR)
-except ImportError:
-    pypdf = None
-
 def _arg(name, default):
     return sys.argv[sys.argv.index(name) + 1] if name in sys.argv[:-1] else default
 
@@ -41,8 +34,6 @@ else:                                               # 윈도우 exe: %APPDATA%\�
 DATA_DIR = _arg("--data", _default_data)            # 설정을 둘 곳 (시험용으로 바꿀 수 있음)
 os.makedirs(DATA_DIR, exist_ok=True)
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
-META_PATH = os.path.join(DATA_DIR, "meta.json")     # 작곡가·태그 (사람이 붙인 것)
-CACHE_PATH = os.path.join(DATA_DIR, "cache.json")   # PDF 에서 읽은 정보 (자동)
 PORT = int(_arg("--port", 8765))
 DISCOVERY_PORT = 8766
 RESCAN_SECONDS = 60
@@ -72,8 +63,6 @@ CONFIG.setdefault("id", uuid.uuid4().hex)
 CONFIG.setdefault("name", socket.gethostname().removesuffix(".local"))
 CONFIG.setdefault("folder", "")
 CONFIG.setdefault("manual_peers", [])
-META = load_json(META_PATH, {})        # rel path -> {"composer": str, "tags": [str]}
-META_LOCK = threading.Lock()
 TK_LOCK = threading.Lock()
 
 
@@ -122,63 +111,12 @@ def lan_ip():
         s.close()
 
 
-# ---------------------------------------------------------------- PDF 읽기
-def _pdf_string(raw):
-    """PDF 문자열 (리터럴 또는 <hex>) 을 글자로."""
-    if raw.startswith(b"<"):
-        try:
-            b = bytes.fromhex(re.sub(rb"[^0-9a-fA-F]", b"", raw[1:-1]).decode())
-        except ValueError:
-            return ""
-    else:
-        b = raw[1:-1]
-        b = re.sub(rb"\\([nrtbf()\\])", lambda m: {b"n": b"\n", b"r": b"", b"t": b" ", b"b": b"",
-                                                    b"f": b""}.get(m.group(1), m.group(1)), b)
-        b = re.sub(rb"\\([0-7]{1,3})", lambda m: bytes([int(m.group(1), 8) & 255]), b)
-    if b.startswith(b"\xfe\xff"):
-        return b[2:].decode("utf-16-be", "ignore")
-    try:
-        return b.decode("utf-8")
-    except UnicodeDecodeError:
-        return b.decode("latin-1")
-
-
-def read_pdf(path):
-    info = {"pages": 0, "pdf_title": "", "pdf_author": "", "text": ""}
-    if pypdf:
-        try:
-            r = pypdf.PdfReader(path, strict=False)
-            info["pages"] = len(r.pages)
-            md = r.metadata or {}
-            info["pdf_title"] = str(md.get("/Title") or "").strip()
-            info["pdf_author"] = str(md.get("/Author") or "").strip()
-            info["text"] = " ".join((p.extract_text() or "") for p in r.pages[:2])[:3000]
-            return info
-        except Exception:
-            pass
-    try:                                      # 라이브러리 없이: 쪽수와 제목/작곡가 정보만
-        with open(path, "rb") as f:
-            data = f.read(60 * 1024 * 1024)
-        info["pages"] = len(re.findall(rb"/Type\s*/Page(?![a-zA-Z])", data))
-        if not info["pages"]:
-            counts = [int(x) for x in re.findall(rb"/Count\s+(\d+)", data)]
-            info["pages"] = max(counts) if counts else 0
-        for key, field in ((b"Title", "pdf_title"), (b"Author", "pdf_author")):
-            m = re.search(rb"/" + key + rb"\s*(\((?:\\.|[^\\)])*\)|<[0-9a-fA-F\s]*>)", data)
-            if m:
-                info[field] = _pdf_string(m.group(1)).strip()
-    except Exception:
-        pass
-    return info
-
-
 # ---------------------------------------------------------------- 색인
 class Index:
     def __init__(self):
         self.lock = threading.Lock()
-        self.files = []
-        self.real = {}                           # NFC 경로 -> 디스크의 실제 경로
-        self.cache = load_json(CACHE_PATH, {})   # rel -> {mtime,size,pages,...}
+        self.files = []          # [{path, title, size, mtime}]
+        self.real = {}           # NFC 경로 -> 디스크의 실제 경로
         self.scanned_at = 0
         self.scanning = False
 
@@ -186,12 +124,12 @@ class Index:
         folder = CONFIG["folder"]
         if not folder or not os.path.isdir(folder):
             with self.lock:
-                self.files = []
+                self.files, self.real = [], {}
             return
         self.scanning = True
-        files, cache, real, changed = [], {}, {}, False
+        files, real = [], {}
         for dirpath, dirnames, filenames in os.walk(folder):
-            dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith("."))
+            dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")]
             for fn in filenames:
                 ext = fn.rsplit(".", 1)[-1].lower() if "." in fn else ""
                 if ext not in EXTS:
@@ -204,35 +142,12 @@ class Index:
                 disk_rel = os.path.relpath(full, folder).replace("\\", "/")
                 rel = nfc(disk_rel)
                 real[rel] = disk_rel
-                fn = nfc(fn)
-                c = self.cache.get(rel)
-                if not c or c.get("mtime") != int(st.st_mtime) or c.get("size") != st.st_size:
-                    c = read_pdf(full)
-                    c.update(mtime=int(st.st_mtime), size=st.st_size)
-                    changed = True
-                cache[rel] = c
-                d = os.path.dirname(rel)
-                files.append({
-                    "path": rel, "name": fn, "title": fn[: -(len(ext) + 1)],
-                    "dir": d, "size": st.st_size, "mtime": int(st.st_mtime),
-                    "pages": c.get("pages", 0), "pdf_title": c.get("pdf_title", ""),
-                    "pdf_author": c.get("pdf_author", ""), "text": c.get("text", ""),
-                })
-        if changed or len(cache) != len(self.cache):
-            save_json(CACHE_PATH, cache)
+                files.append({"path": rel, "title": nfc(fn)[: -(len(ext) + 1)],
+                              "size": st.st_size, "mtime": int(st.st_mtime)})
         with self.lock:
-            self.files, self.cache, self.real = files, cache, real
+            self.files, self.real = files, real
             self.scanned_at = int(time.time())
         self.scanning = False
-
-    def listing(self):
-        with self.lock, META_LOCK:
-            out = []
-            for f in self.files:
-                m = META.get(f["path"], {})
-                out.append(dict(f, composer=m.get("composer") or f["pdf_author"],
-                                tags=m.get("tags", [])))
-            return out
 
 
 INDEX = Index()
@@ -314,15 +229,6 @@ def live_peers():
         return [dict(p) for p in PEERS.values()]
 
 
-def clean_tags(tags):
-    out = []
-    for t in tags if isinstance(tags, list) else []:
-        t = str(t).strip().lstrip("#")[:30]
-        if t and t not in out:
-            out.append(t)
-    return out[:20]
-
-
 # ---------------------------------------------------------------- 웹 서버
 class Handler(BaseHTTPRequestHandler):
     server_version = "LanScore/1.0"
@@ -367,38 +273,23 @@ class Handler(BaseHTTPRequestHandler):
                 "folder_full": CONFIG["folder"] if local else None,
                 "count": len(INDEX.files), "scanned_at": INDEX.scanned_at,
                 "scanning": INDEX.scanning, "is_local": local,
-                "address": f"{lan_ip()}:{PORT}", "pdf_text": bool(pypdf),
+                "address": f"{lan_ip()}:{PORT}",
                 "manual_peers": CONFIG["manual_peers"] if local else [],
             })
         if p == "/api/files":
-            return self.send_json({"id": CONFIG["id"], "files": INDEX.listing()})
+            with INDEX.lock:
+                return self.send_json({"id": CONFIG["id"], "files": INDEX.files})
         if p == "/api/peers":
             return self.send_json({"peers": live_peers()})
         if p == "/proxy":
-            return self.proxy(qs.get("peer", [""])[0], "/api/files")
+            return self.proxy(qs.get("peer", [""])[0])
         if p.startswith("/file/"):
             return self.send_file(urllib.parse.unquote(p[len("/file/"):]), qs.get("dl") == ["1"])
         self.send_error(404)
 
     def do_POST(self):
         p = urllib.parse.urlparse(self.path)
-        qs = urllib.parse.parse_qs(p.query)
         data = self.read_body()
-        if p.path == "/api/meta":          # 작곡가·태그 고치기: 같은 랜의 누구나
-            rel = nfc(str(data.get("path", "")))
-            if not any(f["path"] == rel for f in INDEX.files):
-                return self.send_json({"error": "없는 악보"}, 404)
-            with META_LOCK:
-                m = META.setdefault(rel, {})
-                if "composer" in data:
-                    m["composer"] = str(data["composer"]).strip()[:60]
-                if "tags" in data:
-                    m["tags"] = clean_tags(data["tags"])
-                save_json(META_PATH, META)
-            return self.send_json({"ok": True})
-        if p.path == "/proxy-meta":
-            return self.proxy(qs.get("peer", [""])[0], "/api/meta", data)
-
         if not self.is_local():
             return self.send_json({"error": "이 컴퓨터에서만 바꿀 수 있어요"}, 403)
         if p.path == "/api/choose-folder":
@@ -479,17 +370,13 @@ class Handler(BaseHTTPRequestHandler):
         except (ConnectionError, OSError):
             pass
 
-    def proxy(self, pid, path, data=None):
-        """다른 사람 목록을 받아 오거나 태그 수정을 전달한다 (자동으로 찾은 상대에게만)."""
+    def proxy(self, pid):
+        """다른 사람의 악보 목록을 대신 받아 온다 (자동으로 찾은 상대에게만)."""
         peer = next((p for p in live_peers() if p["id"] == pid), None)
         if not peer:
             return self.send_json({"error": "상대가 꺼져 있거나 찾을 수 없어요"}, 404)
-        url = f"http://{peer['host']}:{peer['port']}{path}"
-        body = json.dumps(data).encode() if data is not None else None
-        req = urllib.request.Request(url, data=body,
-                                     headers={"Content-Type": "application/json"} if body else {})
         try:
-            with urllib.request.urlopen(req, timeout=10) as r:
+            with urllib.request.urlopen(f"http://{peer['host']}:{peer['port']}/api/files", timeout=10) as r:
                 out = r.read()
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -534,8 +421,6 @@ def main():
     print(f" 악보 폴더 : {CONFIG['folder'] or '(아직 없음)'}")
     print(f" 내 화면   : http://localhost:{PORT}")
     print(f" 다른 사람 : http://{lan_ip()}:{PORT}")
-    if not pypdf:
-        print(" (pypdf 가 없어 PDF 속 글자 검색은 꺼져 있어요)")
     print(" 끄려면 이 창을 닫으세요.")
     print("=" * 52)
     if "--no-browser" not in sys.argv:
